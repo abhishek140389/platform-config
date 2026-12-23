@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { plan, renderRuleset, callerWorkflow, loadConfig, mergeBlock, verifyCommands, repoEntry, CHECK_NAMES, newerTag, chooseRef, highestTag, ownerSteps, safePath, diskFs } from "../scripts/apply.mjs";
+import { plan, renderRuleset, callerWorkflow, loadConfig, mergeBlock, verifyCommands, repoEntry, CHECK_NAMES, newerTag, chooseRef, highestTag, ownerSteps, safePath, diskFs, ignoredPaths } from "../scripts/apply.mjs";
 import { CONTEXT } from "../scripts/post-review.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -404,6 +404,7 @@ test("rendered markdown and yaml pass the real Prettier when it is available", (
 
 test("block never says not configured, and never names a gate that does not exist", () => {
   for (const n of names) assert.ok(!/not configured/i.test(blockOf(cfg, n)), n);
+  assert.ok(!blockOf(cfg, "example-node-app").includes("Tool-neutral"), "the intro line is not repeated in the block");
   const own = blockOf(cfg, "example-pnpm-monorepo"); // checks skipped: the repo has its own CI
   assert.ok(!own.includes("`checks`") && !/secret scan/i.test(own));
   assert.match(own, /Before every commit: the table "Before you push" in this file\./);
@@ -447,4 +448,14 @@ test("a v1.0.0 block and caller are updated to the configured version", () => {
   assert.equal(w.action, "updated");
   assert.match(w.content, /checks\.yml@v1\.0\.1/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version, "1.0.1");
+});
+
+test("files the repo's .gitignore would skip are found, not silently dropped", () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "ign-"));
+  execFileSync("git", ["init", "-q"], { cwd: d });
+  fs.writeFileSync(path.join(d, ".gitignore"), "*.md\n/build\n");
+  assert.deepEqual(ignoredPaths(d, ["AGENTS.md", ".github/SECURITY.md", ".github/dependabot.yml", "CLAUDE.md"]), ["AGENTS.md", ".github/SECURITY.md", "CLAUDE.md"]);
+  assert.deepEqual(ignoredPaths(d, [".github/dependabot.yml"]), []);
+  assert.deepEqual(ignoredPaths(d, []), []);
+  fs.rmSync(d, { recursive: true });
 });

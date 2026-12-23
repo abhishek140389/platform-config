@@ -2,6 +2,7 @@
 // Applies the shared layer to one repo, in a temporary clone.
 //   node scripts/apply.mjs <repo>                       print the diff (default, nothing is pushed)
 //   node scripts/apply.mjs <repo> --pr                  push chore/housekeeping and open a PR
+//   (add --force-add to include files the repo's .gitignore would skip)
 //   node scripts/apply.mjs <repo> --ruleset work|production [--code-owner-review]
 //                                                       print the ruleset JSON for the repo (never sent)
 //   node scripts/apply.mjs <repo> --verify <clone>      check the configured commands exist in a local clone
@@ -153,8 +154,8 @@ export function dependabotFile(template, e) {
 
 export function agentsBlock(cfg, e, sharedAgents, ref = cfg.ref) {
   const body = sharedAgents
+    .slice(sharedAgents.indexOf("\n## ") + 1) // from the first section: drops the title and the intro line
     .split("\n")
-    .slice(1) // drop "# Shared agent rules"
     .map((l) => (l.startsWith("## ") ? "#" + l : l))
     .join("\n")
     .trim();
@@ -170,7 +171,7 @@ export function agentsBlock(cfg, e, sharedAgents, ref = cfg.ref) {
     "",
     `## Shared rules (platform-config ${ref})`,
     "",
-    "Copied from platform-config. Do not edit inside the markers: apply replaces it. Rules outside the markers are this repo's own and win.",
+    "Copied from platform-config. Do not edit inside the markers: apply replaces it. The repo's own rules outside them win.",
     "",
     body,
     "",
@@ -354,6 +355,17 @@ export function ownerSteps(cfg, name) {
   return L;
 }
 
+/** Which of these repo paths the repo's own .gitignore would keep out of a commit. */
+export function ignoredPaths(dir, paths) {
+  if (!paths.length) return [];
+  try {
+    return execFileSync("git", ["check-ignore", "--", ...paths], { cwd: dir, encoding: "utf8" }).split("\n").filter(Boolean);
+  } catch (err) {
+    if (err.status === 1) return []; // none ignored
+    throw err;
+  }
+}
+
 /** Checks that configured commands exist in a local clone. Read-only, runs nothing. */
 export function verifyCommands(e, dir) {
   const base = path.join(dir, e.working_directory);
@@ -442,11 +454,12 @@ export function diskFs(dir) {
 }
 
 function parseArgs(argv) {
-  const o = { repo: null, pr: false, ruleset: null, codeOwnerReview: false, approver: null, config: null, verify: null };
+  const o = { repo: null, pr: false, forceAdd: false, ruleset: null, codeOwnerReview: false, approver: null, config: null, verify: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--pr") o.pr = true;
     else if (a === "--code-owner-review") o.codeOwnerReview = true;
+    else if (a === "--force-add") o.forceAdd = true;
     else if (["--ruleset", "--approver", "--config", "--verify"].includes(a)) o[a.slice(2)] = argv[++i];
     else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
     else if (!o.repo) o.repo = a;
@@ -507,7 +520,15 @@ function main() {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, c.content); // follows a symlink inside the clone, so AGENTS.md -> CLAUDE.md stays one text
     }
+    const written = changes.filter((c) => c.content !== undefined && c.action !== "unchanged").map((c) => c.path);
+    const ignored = ignoredPaths(dir, written);
+    if (ignored.length) {
+      console.log(`\nWARNING: the repo's .gitignore ignores ${ignored.length} file(s) this run writes, so they are NOT in the diff:\n- ${ignored.join("\n- ")}\nFix the .gitignore (a ! line), or run again with --force-add to add them anyway.`);
+      process.exitCode = 3;
+    }
     sh(["git", "add", "-A"], dir);
+    if (o.forceAdd && ignored.length) sh(["git", "add", "-f", "--", ...ignored], dir);
+    if (ignored.length && !o.forceAdd && o.pr) throw new Error("--pr stopped: ignored files would be left out. Nothing was pushed.");
     console.log("\n" + sh(["git", "diff", "--cached"], dir));
     if (!o.pr) {
       console.log("Dry run. Nothing pushed. Add --pr to push and open a pull request.");
