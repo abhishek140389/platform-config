@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -365,4 +365,86 @@ test("a repo that pins by SHA, or sits on another major, is left alone with a wa
   }
   const r = plan(cfg, "example-node-app", memFs({ "AGENTS.md": "<!-- platform-config:begin v2.0.0 -->\nx\n<!-- platform-config:end -->\n" }));
   assert.equal(r.changes.find((c) => c.path === "AGENTS.md").action, "kept");
+});
+
+const blockOf = (config, name, files = {}) => plan(config, name, memFs(files)).changes.find((c) => c.path === "AGENTS.md").content;
+
+test("block is Prettier-shaped: blank line after every heading, around the markers, no trailing spaces", () => {
+  for (const n of names) {
+    const lines = blockOf(cfg, n).split("\n");
+    lines.forEach((l, i) => {
+      if (/^#{1,6} /.test(l)) assert.equal(lines[i + 1], "", `${n}: heading "${l}" needs a blank line after it`);
+      if (/^<!-- platform-config:/.test(l)) {
+        if (l.includes(":begin")) assert.equal(lines[i + 1], "", `${n}: blank line after begin marker`);
+        else assert.equal(lines[i - 1], "", `${n}: blank line before end marker`);
+      }
+      assert.ok(!/ +$/.test(l), `${n}: trailing space at line ${i + 1}`);
+    });
+    assert.ok(!/\n\n\n/.test(blockOf(cfg, n)), `${n}: two blank lines in a row`);
+  }
+});
+
+test("rendered markdown and yaml pass the real Prettier when it is available", (t) => {
+  const bins = fs.existsSync(path.join(os.homedir(), ".npm/_npx")) ? fs.readdirSync(path.join(os.homedir(), ".npm/_npx")).map((d) => path.join(os.homedir(), ".npm/_npx", d, "node_modules/.bin/prettier")) : [];
+  const bin = bins.find((b) => fs.existsSync(b));
+  if (!bin) return t.skip("no prettier in ~/.npm/_npx");
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-"));
+  for (const n of names) {
+    const out = path.join(d, n);
+    for (const c of plan(cfg, n, memFs()).changes) {
+      if (!c.content || !/\.(md|ya?ml)$/.test(c.path)) continue;
+      fs.mkdirSync(path.dirname(path.join(out, c.path)), { recursive: true });
+      fs.writeFileSync(path.join(out, c.path), c.content);
+    }
+  }
+  const r = spawnSync(bin, ["--check", "--no-config", d], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  fs.rmSync(d, { recursive: true });
+});
+
+test("block never says not configured, and never names a gate that does not exist", () => {
+  for (const n of names) assert.ok(!/not configured/i.test(blockOf(cfg, n)), n);
+  const own = blockOf(cfg, "example-pnpm-monorepo"); // checks skipped: the repo has its own CI
+  assert.ok(!own.includes("`checks`") && !/secret scan/i.test(own));
+  assert.match(own, /Before every commit: the table "Before you push" in this file\./);
+  assert.match(own, /repo's CI/);
+  assert.match(blockOf(cfg, "example-python-service"), /Before every commit: `uv run pytest` and `uv run ruff check \.`\./);
+  assert.match(blockOf(cfg, "example-node-app"), /CI runs: install `npm ci`; typecheck `npm run typecheck`; test `npm test`\./);
+  assert.match(blockOf(cfg, "example-notes"), /Checks: see this repo's own rules above\./);
+  assert.ok(!blockOf(cfg, "example-node-app").includes("`checks`"));
+  const bad = { ...cfg, repos: { x: { ...cfg.repos["example-node-app"], local_commands: "a\nb" } } };
+  assert.ok(plan(bad, "x", memFs()).problems.some((p) => /local_commands/.test(p)));
+});
+
+test("shared rules: key rule is scoped, human-merge list adds to the repo's own, no stale gate claims", () => {
+  const rules = fs.readFileSync(path.join(ROOT, "AGENTS.md"), "utf8");
+  assert.match(rules, /Development tools, reviews and evals use the local login/);
+  assert.match(rules, /product's own runtime key stays where the repo's rules put it/);
+  assert.ok(!/in a repo, in CI or in GitHub secrets/.test(rules));
+  assert.match(rules, /This adds to the repo's own list/);
+  assert.ok(!/Gate: `checks`|secret scan in `checks`/.test(rules));
+  assert.ok(rules.split("\n").length < 60);
+});
+
+test("SECURITY.md offers private reporting only for public repos", () => {
+  const sec = (n, over = {}) => plan({ ...cfg, repos: { x: { ...cfg.repos[n], ...over } } }, "x", memFs()).changes.find((c) => c.path === ".github/SECURITY.md").content;
+  assert.match(sec("example-notes"), /Report a vulnerability/);
+  const priv = sec("example-node-app");
+  assert.ok(!/Report a vulnerability|private vulnerability reporting/i.test(priv));
+  assert.match(priv, /Contact the owner of this repository directly/);
+  assert.ok(!/\{\{/.test(priv));
+  assert.match(sec("example-node-app", { visibility: "oops" }), /Contact the owner/, "unknown visibility is treated as private");
+});
+
+test("a v1.0.0 block and caller are updated to the configured version", () => {
+  assert.equal(example.ref, "v1.0.1");
+  const old = "<!-- platform-config:begin v1.0.0 -->\n\n## Shared rules (platform-config v1.0.0)\n\nold text\n\n<!-- platform-config:end -->\n";
+  const r = plan(cfg, "example-node-app", memFs({ "AGENTS.md": `# mine\n\n${old}`, ".github/workflows/platform.yml": callerWorkflow(cfg, repoEntry(cfg, "example-node-app"), { ref: "v1.0.0" }) }));
+  const a = r.changes.find((c) => c.path === "AGENTS.md");
+  assert.equal(a.action, "updated");
+  assert.ok(a.content.includes("begin v1.0.1") && !a.content.includes("v1.0.0") && !a.content.includes("old text") && a.content.startsWith("# mine"));
+  const w = r.changes.find((c) => c.path === ".github/workflows/platform.yml");
+  assert.equal(w.action, "updated");
+  assert.match(w.content, /checks\.yml@v1\.0\.1/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version, "1.0.1");
 });

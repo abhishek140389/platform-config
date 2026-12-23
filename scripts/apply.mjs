@@ -18,6 +18,11 @@ const MANAGED = "# managed-by: platform-config";
 export const CHECK_NAMES = { checks: "checks / checks", hygiene: "hygiene / hygiene", review: "agent-review" };
 const PLACEHOLDER = /REPLACE_WITH_|\{\{/;
 const BRANCH = "chore/housekeeping";
+// Private vulnerability reporting exists only for public repos.
+const REPORTING = {
+  public: "Please do not open a public issue. Use GitHub private vulnerability reporting: the **Security** tab of this repository, then **Report a vulnerability**. (The owner must have switched it on in the repository settings.)",
+  private: "Please do not open a public issue or pull request. Contact the owner of this repository directly.",
+};
 
 export function loadConfig(file) {
   if (!fs.existsSync(file)) {
@@ -154,18 +159,26 @@ export function agentsBlock(cfg, e, sharedAgents, ref = cfg.ref) {
     .join("\n")
     .trim();
   const c = e.commands;
-  const cmd = (k) => (c[k] ? `\`${c[k]}\`` : "not configured");
+  const ci = ["install", "lint", "typecheck", "test"].filter((k) => c[k]).map((k) => `${k} \`${c[k]}\``);
+  const run = e.local_commands
+    ? `- Before every commit: ${e.local_commands}`
+    : ci.length && !e.skip.includes("checks")
+      ? `- CI runs: ${ci.join("; ")}.`
+      : "- Checks: see this repo's own rules above.";
   return [
     `<!-- platform-config:begin ${ref} -->`,
+    "",
     `## Shared rules (platform-config ${ref})`,
     "",
-    "Copied from the platform-config AGENTS.md at this version. Do not edit inside the markers: apply replaces it. Rules outside the markers are this repo's own and win.",
+    "Copied from platform-config. Do not edit inside the markers: apply replaces it. Rules outside the markers are this repo's own and win.",
     "",
     body,
     "",
     "### This repo",
+    "",
     `- Work branch: \`${e.work_branch}\`${e.production_branch ? `. Production branch: \`${e.production_branch}\`` : ""}.`,
-    `- Install: ${cmd("install")}. Lint: ${cmd("lint")}. Typecheck: ${cmd("typecheck")}. Test: ${cmd("test")}.`,
+    run,
+    "",
     "<!-- platform-config:end -->",
   ].join("\n");
 }
@@ -206,6 +219,7 @@ export function plan(cfg, name, fsx, opts = {}) {
   } else if (!/^@[A-Za-z0-9-]+$/.test(raw)) problems.push(`approver "${raw}" is not a GitHub user like @name`);
   if (!/^[A-Za-z0-9-]+$/.test(cfg.owner ?? "")) problems.push("owner in the config is not a GitHub login");
   if (e.enforce_protected === true && unset) warnings.push("enforce_protected is set but there is no second approver: it is left off");
+  if (e.local_commands !== undefined && (typeof e.local_commands !== "string" || /[\r\n]|\{\{/.test(e.local_commands))) problems.push("local_commands must be one line of text");
   for (const f of e.gitleaks_ignore ?? []) if (!FINGERPRINT.test(f)) problems.push(`gitleaks_ignore entry is not a fingerprint (commit:path:rule:line): ${f.slice(0, 30)}`);
 
   // Managed file: ours to update when it carries the marker, otherwise left alone.
@@ -260,7 +274,7 @@ export function plan(cfg, name, fsx, opts = {}) {
     () => tpl("pull_request_template.md"),
     "PR template",
   );
-  missingOnly("security", [".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md"], () => tpl("SECURITY.md"), "SECURITY.md");
+  missingOnly("security", [".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md"], () => tpl("SECURITY.md").replace("{{reporting}}", REPORTING[e.visibility === "public" ? "public" : "private"]), "SECURITY.md");
   missingOnly("dependabot", [".github/dependabot.yml", ".github/dependabot.yaml"], () => dependabotFile(tpl("dependabot.yml"), e), "dependabot");
 
   // Rules block: AGENTS.md if present, else CLAUDE.md if present, else new AGENTS.md plus CLAUDE.md.

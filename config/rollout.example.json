@@ -1,7 +1,7 @@
 {
   "owner": "your-user",
   "platform_repo": "your-user/platform-config",
-  "ref": "v1.0.0",
+  "ref": "v1.0.1",
   "approver": "@REPLACE_WITH_APPROVER",
   "repos": {
     "example-node-app": {
@@ -58,7 +58,8 @@
       "skip": [
         "checks"
       ],
-      "dependabot_ecosystem": false
+      "dependabot_ecosystem": false,
+      "local_commands": "the table \"Before you push\" in this file."
     },
     "example-python-service": {
       "note": "uv project.",
@@ -76,7 +77,8 @@
       "skip": [],
       "dependabot_ignore": [
         "example-pinned-package"
-      ]
+      ],
+      "local_commands": "`uv run pytest` and `uv run ruff check .`."
     },
     "example-notes": {
       "note": "Nothing to build or test: secret scan and hygiene only.",
@@ -92,7 +94,8 @@
       },
       "skip": [
         "dependabot"
-      ]
+      ],
+      "visibility": "public"
     },
     "example-dev-only": {
       "note": "Only a dev branch exists (it is the default). One ruleset, work role.",
