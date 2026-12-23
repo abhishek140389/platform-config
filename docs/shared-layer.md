@@ -17,11 +17,11 @@ What a repo gets, how it is applied, and what the owner still has to decide or c
 
 ## How a repo calls it
 
-`apply` adds `.github/workflows/platform.yml` to the repo. It has two jobs, `checks` and `hygiene`, each a call to a reusable workflow in this repo pinned to a tag (`@v1.0.1`). The check names GitHub shows are `checks / checks` and `hygiene / hygiene`. The ruleset payloads require exactly those names. `agent-review` is added to the work branch only when the repo sets `require_agent_review: true` in the config (off for every repo today: the status is posted by hand, so requiring it would block every PR without a posted review). A repo that already has its own CI skips `checks` in the config and lists its own check names under `existing_checks`.
+`apply` adds `.github/workflows/platform.yml` to the repo. It has two jobs, `checks` and `hygiene`, each a call to a reusable workflow in this repo pinned to a tag (`@v1.0.1`). The check names GitHub shows are `checks / checks` and `hygiene / hygiene`. The ruleset payloads require exactly those names. `agent-review` is added to the work branch only when the repo sets `require_agent_review: true` in the config (off for every repo today: the status is posted by hand, so requiring it would block every PR without a posted review). `config/rollout.example.json` shows the option on one example repo; no real repo uses it. A repo that already has its own CI skips `checks` in the config and lists its own check names under `existing_checks`.
 
 `platform-config` is public, so every repo, public or private, calls the same workflows by tag. Nothing in them needs a secret. They run on `pull_request`, never `pull_request_target`, so a fork PR gets a read-only token and cannot reach secrets or write anything.
 
-The check job reports success on every pull request. A docs-only PR skips install, lint, typecheck and test but still runs the secret scan. Docs-only means every changed path matches `^docs/|^README\.md$|^LICENSE(\.md)?$|^CHANGELOG\.md$`, compared with `--no-renames`, so code moved into `docs/` is still code. A repo whose `.md` files are the product (prompts, skills, agent files) or whose tests read docs sets `docs_only_skip: false` (or its own `docs_only_pattern`) in the config. A bad pattern runs everything.
+The check job runs on every pull request, so the required check always gets a result. It fails when a configured command fails. A docs-only PR skips install, lint, typecheck and test but still runs the secret scan. Docs-only means every changed path matches `^docs/|^README\.md$|^LICENSE(\.md)?$|^CHANGELOG\.md$`, compared with `--no-renames`, so code moved into `docs/` is still code. A repo whose `.md` files are the product (prompts, skills, agent files) or whose tests read docs sets `docs_only_skip: false` (or its own `docs_only_pattern`) in the config. A bad pattern runs everything.
 
 ### Secret scan
 
@@ -36,7 +36,9 @@ gitleaks runs with a fixed config (default rules). The repo's own `.gitleaks.tom
 
 `require_code_owner_review` is false until a second approver account exists. Add `--code-owner-review` then.
 
-`templates/rulesets/tags.json` protects `v*` tags (no update, deletion or force move). It is for this repo, so a pinned tag cannot be moved: `gh api -X POST repos/<owner>/platform-config/rulesets --input templates/rulesets/tags.json`.
+`templates/rulesets/tags.json` protects `v*` tags (no update, deletion or force move). It is for this repo, so a pinned tag cannot be moved: `gh api -X POST repos/<owner>/platform-config/rulesets --input templates/rulesets/tags.json`. It is active.
+
+The scripts do not update or remove an existing ruleset: `apply` only prints a new one. The runbook (`docs/runbook.md`) has the `gh api` commands to list and delete rulesets. It has no update command.
 
 ## Protected paths
 
@@ -76,7 +78,7 @@ This is a record, not proof. Anyone with write access can post the same status. 
 ## Owner steps (nothing here was run)
 
 1. Make this repo public: `gh repo edit <owner>/platform-config --visibility public --accept-visibility-change-consequences`. Check first that no tracked file names a private repo (`npm test` has a test for it when `private/rollout.json` exists).
-2. Tag each release so callers can pin it: `git tag v1.0.1 && git push origin v1.0.1` (v1.0.0 is already out). The tag must exist before a caller PR can pass. Rulesets on `v*` tags (`templates/rulesets/tags.json`) stop a tag from being moved afterwards.
+2. Tag each release so callers can pin it. `v1.0.0` and `v1.0.1` are tagged and the tag ruleset is active. For a new release: `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must exist before a caller PR can pass. Rulesets on `v*` tags (`templates/rulesets/tags.json`) stop a tag from being moved afterwards.
 3. Set `approver` in `private/rollout.json` to the second account. Until then `apply` uses the repo owner as code owner and warns (`--approver @name` overrides for one run).
 4. Per repo: `node scripts/apply.mjs <repo>` to read the diff, then `--pr`. The PR touches `.github/`, so a human merges it.
 5. After the first PR run, check the real check names: `gh api repos/<owner>/<repo>/commits/<sha>/check-runs --jq '.check_runs[].name'`. They must equal `checks / checks` and `hygiene / hygiene`.
@@ -90,10 +92,18 @@ This is a record, not proof. Anyone with write access can post the same status. 
 
 `test/leak.test.mjs` scans every tracked or unignored file (name and content) for private repo names from `private/rollout.json` and `private/repos.json`, home paths, email addresses, tokens, the git user name and the local username. The owner login may appear only inside an `<owner>/platform-config` URL. Run `LEAK_HISTORY=1 npm test` to also check every commit not on `origin/main`: author names, only `noreply` emails, messages, changed file names and added lines. Run it on the final history before the first push.
 
-## Not verified without GitHub
+## Verified on GitHub
 
-- The exact check names (`checks / checks`) as GitHub shows them for a reusable workflow call. This repo's own `ci.yml` is the first real test: its first PR shows the names.
-- The workflows end to end on a real runner (only the two bash scripts are run in tests, with a fake `gh`). `actionlint` was not installed, so it was not run.
-- That the ruleset JSON is accepted by `POST /repos/{owner}/{repo}/rulesets` (shape follows the API docs, not tried).
-- `--pr` and `--post` were never run.
-- That gitleaks `--log-opts` with the PR range behaves on a shallow or merge-ref checkout.
+- `apply.mjs --pr` was used for the real rollout.
+- The check names `checks / checks` and `hygiene / hygiene`, the work-branch ruleset JSON, the tag ruleset, and the shared checks, work in both private and public callers.
+- A PR with a made-up secret failed the secret scan, as intended.
+- A PR with code moved into `docs/` failed as intended. The docs-only rule does not skip code, even when it sits in `docs/`.
+
+## Not verified
+
+- `post-review.mjs --post`.
+- `enforce_protected` with a real approval by a second account (no second account exists).
+- Fork pull requests.
+- A repo whose `working-directory` is not the root.
+- `actionlint` was not installed, so the workflow files were not linted with it.
+- That gitleaks `--log-opts` with the PR range behaves on a shallow or merge-ref checkout. Not checked on its own.
