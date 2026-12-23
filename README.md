@@ -4,7 +4,7 @@ Shared GitHub checks, templates and measurements for my repos.
 
 ## Shared layer
 
-Rules (`AGENTS.md`), reusable workflows, templates, `scripts/apply.mjs` and `scripts/post-review.mjs`. See `docs/shared-layer.md` for how a repo adopts it, the owner steps and what is not verified. `post-review` (optional) records a local review as a commit status: anyone with write access can post it, so it is a record, not proof. The real repo list lives in `private/rollout.json` (ignored by git); `config/rollout.example.json` shows the shape.
+Rules (`AGENTS.md`), reusable workflows, templates, `scripts/apply.mjs` and `scripts/post-review.mjs`. See `docs/shared-layer.md` for how a repo adopts it, the owner steps and what is not verified. [`docs/runbook.md`](docs/runbook.md) gives the adoption steps, updates, rollback, owners and common failures. [`docs/champion-guide.md`](docs/champion-guide.md) is a proposal for a team champion's weekly work; it has not been tried with a team. `post-review` (optional) records a local review as a commit status: anyone with write access can post it, so it is a record, not proof. The real repo list lives in `private/rollout.json` (ignored by git); `config/rollout.example.json` shows the shape.
 
 ## Baseline script
 
