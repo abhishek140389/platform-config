@@ -10,7 +10,7 @@ Ground rules:
 - Every change to a team repo goes through a pull request that a person merges.
 - Keep it to about two hours a week (a proposed limit).
 
-The one measure each week comes from `scripts/baseline.mjs`. It only reads from GitHub. It needs Node 22 or newer and `gh auth status` to pass. Run `node scripts/baseline.mjs --config <your team's config file>`. It writes `private/reports/baseline-<date>.md` in this repo, which is gitignored. The README gives the run time and call count; this guide has not timed it. The report looks at the last 90 days, so a single week of change moves the numbers only a little. Compare week 6 with week 1, not one week with the next. A value with n under 5 is flagged in the report; treat it as no signal.
+The one measure each week comes from `scripts/baseline.mjs`. It only reads from GitHub. It needs Node 22 or newer and `gh auth status` to pass. Run `node scripts/baseline.mjs --config <your team's config file>`. `--config` takes a file shaped like `config/repos.example.json`. It writes `private/reports/baseline-<date>.md` in this repo, which is gitignored. The README gives the run time and call count; this guide has not timed it. The report looks at the last 90 days, so a single week of change moves the numbers only a little. Compare week 6 with week 1, not one week with the next. A median or p90 with n under 5 is flagged in the report; treat it as no signal.
 
 ## Weeks
 
