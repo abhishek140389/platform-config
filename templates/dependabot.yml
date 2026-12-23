@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "{{branch}}"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      actions:
+        patterns: ["*"]
+  # ecosystem entry (apply.mjs fills it in, or drops it when the repo has no package manager)
+  - package-ecosystem: "{{ecosystem}}"
+    directory: "{{directory}}"
+    target-branch: "{{branch}}"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]

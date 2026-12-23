@@ -1,0 +1,113 @@
+{
+  "owner": "your-user",
+  "platform_repo": "your-user/platform-config",
+  "ref": "v1.0.0",
+  "approver": "@REPLACE_WITH_APPROVER",
+  "repos": {
+    "example-node-app": {
+      "note": "npm project, one branch. No lint script yet, so lint shows as NOT CONFIGURED.",
+      "stack": "npm",
+      "node_version": "24",
+      "work_branch": "main",
+      "production_branch": null,
+      "working_directory": ".",
+      "commands": {
+        "install": "npm ci",
+        "lint": null,
+        "typecheck": "npm run typecheck",
+        "test": "npm test"
+      },
+      "skip": [],
+      "docs_only_skip": false
+    },
+    "example-two-branch": {
+      "note": "Work lands on dev, main is production and gets merge commits only. Agent review is required on dev (opt in).",
+      "stack": "npm",
+      "node_version": "24",
+      "work_branch": "dev",
+      "production_branch": "main",
+      "working_directory": ".",
+      "commands": {
+        "install": "npm ci",
+        "lint": "npm run lint",
+        "typecheck": null,
+        "test": "npm test"
+      },
+      "skip": [],
+      "require_agent_review": true
+    },
+    "example-pnpm-monorepo": {
+      "note": "Has its own CI and rules file. Shared checks are skipped; only hygiene, templates and the rules block are added.",
+      "stack": "pnpm",
+      "node_version": "24",
+      "work_branch": "dev",
+      "production_branch": "main",
+      "working_directory": ".",
+      "commands": {
+        "install": null,
+        "lint": null,
+        "typecheck": null,
+        "test": null
+      },
+      "existing_checks": {
+        "work": [
+          "ci"
+        ],
+        "production": []
+      },
+      "skip": [
+        "checks"
+      ],
+      "dependabot_ecosystem": false
+    },
+    "example-python-service": {
+      "note": "uv project.",
+      "stack": "uv",
+      "python_version": "3.12",
+      "work_branch": "main",
+      "production_branch": null,
+      "working_directory": ".",
+      "commands": {
+        "install": "uv sync --frozen",
+        "lint": "uv run ruff check .",
+        "typecheck": null,
+        "test": "uv run pytest"
+      },
+      "skip": [],
+      "dependabot_ignore": [
+        "example-pinned-package"
+      ]
+    },
+    "example-notes": {
+      "note": "Nothing to build or test: secret scan and hygiene only.",
+      "stack": "none",
+      "work_branch": "main",
+      "production_branch": null,
+      "working_directory": ".",
+      "commands": {
+        "install": null,
+        "lint": null,
+        "typecheck": null,
+        "test": null
+      },
+      "skip": [
+        "dependabot"
+      ]
+    },
+    "example-dev-only": {
+      "note": "Only a dev branch exists (it is the default). One ruleset, work role.",
+      "stack": "npm",
+      "node_version": "24",
+      "work_branch": "dev",
+      "production_branch": null,
+      "working_directory": ".",
+      "commands": {
+        "install": null,
+        "lint": null,
+        "typecheck": null,
+        "test": "npm test"
+      },
+      "skip": []
+    }
+  }
+}

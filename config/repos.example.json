@@ -1,0 +1,10 @@
+{
+  "owner": "example-owner",
+  "window_days": 90,
+  "stale_branch_days": 30,
+  "repos": [
+    { "name": "example-app" },
+    { "name": "example-service", "work_branch": "dev" },
+    { "name": "example-docs" }
+  ]
+}

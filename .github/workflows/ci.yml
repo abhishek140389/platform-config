@@ -1,0 +1,20 @@
+# This repo's own pull request checks. It calls the same reusable workflows that other repos call,
+# with the same job names, so the check names here are the ones the rulesets expect elsewhere.
+name: ci
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+    with:
+      package-manager: npm
+      node-version: "24"
+      test-command: "npm test"
+  hygiene:
+    uses: ./.github/workflows/repo-hygiene.yml

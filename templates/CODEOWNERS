@@ -1,0 +1,20 @@
+# managed-by: platform-config
+# Protected paths. A change here needs a review from the owner below.
+# apply.mjs fills in the approver and refuses to leave a placeholder in.
+/.github/ @REPLACE_WITH_APPROVER
+/infra/ @REPLACE_WITH_APPROVER
+/terraform/ @REPLACE_WITH_APPROVER
+**/auth/ @REPLACE_WITH_APPROVER
+**/secrets/ @REPLACE_WITH_APPROVER
+**/deploy* @REPLACE_WITH_APPROVER
+CODEOWNERS @REPLACE_WITH_APPROVER
+SECURITY.md @REPLACE_WITH_APPROVER
+AGENTS.md @REPLACE_WITH_APPROVER
+CLAUDE.md @REPLACE_WITH_APPROVER
+package.json @REPLACE_WITH_APPROVER
+package-lock.json @REPLACE_WITH_APPROVER
+pnpm-lock.yaml @REPLACE_WITH_APPROVER
+yarn.lock @REPLACE_WITH_APPROVER
+uv.lock @REPLACE_WITH_APPROVER
+pyproject.toml @REPLACE_WITH_APPROVER
+requirements*.txt @REPLACE_WITH_APPROVER
