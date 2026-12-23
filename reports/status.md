@@ -21,10 +21,12 @@ Done:
 - No model call on GitHub: the agent review is recorded locally with `post-review.mjs`.
 
 Released and in use:
-- Tags `v1.0.0` and `v1.0.1` are on origin. `v1.0.1` is the version in use (per the platform owner).
+- Tags `v1.0.0` and `v1.0.1` are on origin, and the tag ruleset is active. `v1.0.1` is the version in use (reported by the platform owner).
+- `apply.mjs --pr` was used for the real rollout. The check names, work-branch ruleset JSON, tag ruleset and shared checks work on GitHub in private and public callers. A PR with a made-up secret and a PR with code moved into `docs/` both failed as intended.
 - Adoption, updates and rollback are in `docs/runbook.md`. The champion guide, `docs/champion-guide.md`, is a proposal and has not been tried with a team.
 
 Open:
-- Check names on a real pull request: confirm with runbook step 3 for each repo.
+- Not verified: `post-review.mjs --post`, `enforce_protected` with a real approval, fork PRs, a repo whose working directory is not the root.
 - Second approver account not created, so `enforce_protected` and code owner review stay off. Approval by a second person and `agent-review` as a required check are not in force.
-- Owner steps are listed in `docs/shared-layer.md`.
+- The scripts do not update or remove an existing ruleset. The runbook has the list and delete commands.
+- Owner steps and the full verified/not-verified lists are in `docs/shared-layer.md`.
