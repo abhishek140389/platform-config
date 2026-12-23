@@ -2,6 +2,7 @@
 // Applies the shared layer to one repo, in a temporary clone.
 //   node scripts/apply.mjs <repo>                       print the diff (default, nothing is pushed)
 //   node scripts/apply.mjs <repo> --pr                  push chore/housekeeping and open a PR
+//   (add --force-add to include files the repo's .gitignore would skip)
 //   node scripts/apply.mjs <repo> --ruleset work|production [--code-owner-review]
 //                                                       print the ruleset JSON for the repo (never sent)
 //   node scripts/apply.mjs <repo> --verify <clone>      check the configured commands exist in a local clone
@@ -18,6 +19,11 @@ const MANAGED = "# managed-by: platform-config";
 export const CHECK_NAMES = { checks: "checks / checks", hygiene: "hygiene / hygiene", review: "agent-review" };
 const PLACEHOLDER = /REPLACE_WITH_|\{\{/;
 const BRANCH = "chore/housekeeping";
+// Private vulnerability reporting exists only for public repos.
+const REPORTING = {
+  public: "Please do not open a public issue. Use GitHub private vulnerability reporting: the **Security** tab of this repository, then **Report a vulnerability**. (The owner must have switched it on in the repository settings.)",
+  private: "Please do not open a public issue or pull request. Contact the owner of this repository directly.",
+};
 
 export function loadConfig(file) {
   if (!fs.existsSync(file)) {
@@ -148,24 +154,32 @@ export function dependabotFile(template, e) {
 
 export function agentsBlock(cfg, e, sharedAgents, ref = cfg.ref) {
   const body = sharedAgents
+    .slice(sharedAgents.indexOf("\n## ") + 1) // from the first section: drops the title and the intro line
     .split("\n")
-    .slice(1) // drop "# Shared agent rules"
     .map((l) => (l.startsWith("## ") ? "#" + l : l))
     .join("\n")
     .trim();
   const c = e.commands;
-  const cmd = (k) => (c[k] ? `\`${c[k]}\`` : "not configured");
+  const ci = ["install", "lint", "typecheck", "test"].filter((k) => c[k]).map((k) => `${k} \`${c[k]}\``);
+  const run = e.local_commands
+    ? `- Before every commit: ${e.local_commands}`
+    : ci.length && !e.skip.includes("checks")
+      ? `- CI runs: ${ci.join("; ")}.`
+      : "- Checks: see this repo's own rules above.";
   return [
     `<!-- platform-config:begin ${ref} -->`,
+    "",
     `## Shared rules (platform-config ${ref})`,
     "",
-    "Copied from the platform-config AGENTS.md at this version. Do not edit inside the markers: apply replaces it. Rules outside the markers are this repo's own and win.",
+    "Copied from platform-config. Do not edit inside the markers: apply replaces it. The repo's own rules outside them win.",
     "",
     body,
     "",
     "### This repo",
+    "",
     `- Work branch: \`${e.work_branch}\`${e.production_branch ? `. Production branch: \`${e.production_branch}\`` : ""}.`,
-    `- Install: ${cmd("install")}. Lint: ${cmd("lint")}. Typecheck: ${cmd("typecheck")}. Test: ${cmd("test")}.`,
+    run,
+    "",
     "<!-- platform-config:end -->",
   ].join("\n");
 }
@@ -206,6 +220,7 @@ export function plan(cfg, name, fsx, opts = {}) {
   } else if (!/^@[A-Za-z0-9-]+$/.test(raw)) problems.push(`approver "${raw}" is not a GitHub user like @name`);
   if (!/^[A-Za-z0-9-]+$/.test(cfg.owner ?? "")) problems.push("owner in the config is not a GitHub login");
   if (e.enforce_protected === true && unset) warnings.push("enforce_protected is set but there is no second approver: it is left off");
+  if (e.local_commands !== undefined && (typeof e.local_commands !== "string" || /[\r\n]|\{\{/.test(e.local_commands))) problems.push("local_commands must be one line of text");
   for (const f of e.gitleaks_ignore ?? []) if (!FINGERPRINT.test(f)) problems.push(`gitleaks_ignore entry is not a fingerprint (commit:path:rule:line): ${f.slice(0, 30)}`);
 
   // Managed file: ours to update when it carries the marker, otherwise left alone.
@@ -260,7 +275,7 @@ export function plan(cfg, name, fsx, opts = {}) {
     () => tpl("pull_request_template.md"),
     "PR template",
   );
-  missingOnly("security", [".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md"], () => tpl("SECURITY.md"), "SECURITY.md");
+  missingOnly("security", [".github/SECURITY.md", "SECURITY.md", "docs/SECURITY.md"], () => tpl("SECURITY.md").replace("{{reporting}}", REPORTING[e.visibility === "public" ? "public" : "private"]), "SECURITY.md");
   missingOnly("dependabot", [".github/dependabot.yml", ".github/dependabot.yaml"], () => dependabotFile(tpl("dependabot.yml"), e), "dependabot");
 
   // Rules block: AGENTS.md if present, else CLAUDE.md if present, else new AGENTS.md plus CLAUDE.md.
@@ -338,6 +353,17 @@ export function ownerSteps(cfg, name) {
     L.push(`Delete branch on merge: NOT for ${name} yet. It has two branches: with the setting on, merging ${e.work_branch} into ${e.production_branch} deletes ${e.work_branch}. Enable it only after the ${e.work_branch} ruleset is active (it blocks deletion), then: gh api -X PATCH repos/${slug} -F delete_branch_on_merge=true`);
   } else L.push(`Delete branch on merge: gh api -X PATCH repos/${slug} -F delete_branch_on_merge=true`);
   return L;
+}
+
+/** Which of these repo paths the repo's own .gitignore would keep out of a commit. */
+export function ignoredPaths(dir, paths) {
+  if (!paths.length) return [];
+  try {
+    return execFileSync("git", ["check-ignore", "--", ...paths], { cwd: dir, encoding: "utf8" }).split("\n").filter(Boolean);
+  } catch (err) {
+    if (err.status === 1) return []; // none ignored
+    throw err;
+  }
 }
 
 /** Checks that configured commands exist in a local clone. Read-only, runs nothing. */
@@ -428,11 +454,12 @@ export function diskFs(dir) {
 }
 
 function parseArgs(argv) {
-  const o = { repo: null, pr: false, ruleset: null, codeOwnerReview: false, approver: null, config: null, verify: null };
+  const o = { repo: null, pr: false, forceAdd: false, ruleset: null, codeOwnerReview: false, approver: null, config: null, verify: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--pr") o.pr = true;
     else if (a === "--code-owner-review") o.codeOwnerReview = true;
+    else if (a === "--force-add") o.forceAdd = true;
     else if (["--ruleset", "--approver", "--config", "--verify"].includes(a)) o[a.slice(2)] = argv[++i];
     else if (a.startsWith("--")) throw new Error(`unknown flag ${a}`);
     else if (!o.repo) o.repo = a;
@@ -493,7 +520,15 @@ function main() {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, c.content); // follows a symlink inside the clone, so AGENTS.md -> CLAUDE.md stays one text
     }
+    const written = changes.filter((c) => c.content !== undefined && c.action !== "unchanged").map((c) => c.path);
+    const ignored = ignoredPaths(dir, written);
+    if (ignored.length) {
+      console.log(`\nWARNING: the repo's .gitignore ignores ${ignored.length} file(s) this run writes, so they are NOT in the diff:\n- ${ignored.join("\n- ")}\nFix the .gitignore (a ! line), or run again with --force-add to add them anyway.`);
+      process.exitCode = 3;
+    }
     sh(["git", "add", "-A"], dir);
+    if (o.forceAdd && ignored.length) sh(["git", "add", "-f", "--", ...ignored], dir);
+    if (ignored.length && !o.forceAdd && o.pr) throw new Error("--pr stopped: ignored files would be left out. Nothing was pushed.");
     console.log("\n" + sh(["git", "diff", "--cached"], dir));
     if (!o.pr) {
       console.log("Dry run. Nothing pushed. Add --pr to push and open a pull request.");

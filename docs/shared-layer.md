@@ -17,7 +17,7 @@ What a repo gets, how it is applied, and what the owner still has to decide or c
 
 ## How a repo calls it
 
-`apply` adds `.github/workflows/platform.yml` to the repo. It has two jobs, `checks` and `hygiene`, each a call to a reusable workflow in this repo pinned to a tag (`@v1.0.0`). The check names GitHub shows are `checks / checks` and `hygiene / hygiene`. The ruleset payloads require exactly those names. `agent-review` is added to the work branch only when the repo sets `require_agent_review: true` in the config (off for every repo today: the status is posted by hand, so requiring it would block every PR without a posted review). A repo that already has its own CI skips `checks` in the config and lists its own check names under `existing_checks`.
+`apply` adds `.github/workflows/platform.yml` to the repo. It has two jobs, `checks` and `hygiene`, each a call to a reusable workflow in this repo pinned to a tag (`@v1.0.1`). The check names GitHub shows are `checks / checks` and `hygiene / hygiene`. The ruleset payloads require exactly those names. `agent-review` is added to the work branch only when the repo sets `require_agent_review: true` in the config (off for every repo today: the status is posted by hand, so requiring it would block every PR without a posted review). A repo that already has its own CI skips `checks` in the config and lists its own check names under `existing_checks`.
 
 `platform-config` is public, so every repo, public or private, calls the same workflows by tag. Nothing in them needs a secret. They run on `pull_request`, never `pull_request_target`, so a fork PR gets a read-only token and cannot reach secrets or write anything.
 
@@ -48,9 +48,13 @@ When no second approver is configured, `apply` puts the repo owner in CODEOWNERS
 
 `dependabot.yml` has github-actions plus one ecosystem for the stack, weekly, grouped, `target-branch` set to the work branch. Per repo: `dependabot_ecosystem: false` keeps only github-actions (for repos whose versions are pinned on purpose), `dependabot_ignore: [names]` ignores packages, `skip: ["dependabot"]` drops the file. Security updates still go to the default branch. `apply` leaves a caller alone, with a warning, when it is pinned by commit SHA or sits on another major version than the config. Otherwise it never lowers the tag (it reads `@vX.Y.Z`, prereleases and `@sha # vX.Y.Z`, all `uses:` lines, and keeps the highest) in a caller or the version in a rules block that is already newer than the config, so a Dependabot bump of `@v1.0.0` survives a re-run.
 
+## Agent rules block text
+
+The block is Prettier-clean (blank line after every heading and around the markers), so a repo that runs `prettier --check .` stays green; a test checks the structure and, when Prettier is available, the real thing. It never says a command is "not configured". A repo can set `local_commands` (one line of text, for agents: what to run before a commit, or where its own rules say so). Without it the block lists the commands CI runs, or says "see this repo's own rules above". The rules name no gate that does not exist: they say "the repo's CI", whatever that is. `SECURITY.md` offers private vulnerability reporting only when the repo is `visibility: "public"` in the config, because it does not exist for private repos.
+
 ## Agent rules block
 
-Repos read the rules from a copy, not a link. `apply` writes the shared rules and a short "This repo" part between `<!-- platform-config:begin vX -->` and `<!-- platform-config:end -->` markers in `AGENTS.md` (or `CLAUDE.md` when that is the only rules file). The copy works offline, shows its version, and tools that do not follow links still see it. A second run replaces only what is between the markers. The file's line endings are kept. A block with a missing, repeated or reversed marker is an error and nothing is written. `apply` also refuses to write through a symlink that leaves the clone. Text outside them is the repo's own and wins. If `AGENTS.md` and `CLAUDE.md` are separate files and `CLAUDE.md` does not import `AGENTS.md`, apply warns and leaves it.
+Repos read the rules from a copy, not a link. `apply` writes the shared rules and a short "This repo" part between `<!-- platform-config:begin vX -->` and `<!-- platform-config:end -->` markers in `AGENTS.md` (or `CLAUDE.md` when that is the only rules file). The copy works offline, shows its version, and tools that do not follow links still see it. A second run replaces only what is between the markers. If the repo's `.gitignore` would skip a file `apply` writes (for example `*.md`), the run warns, exits 3 and `--pr` refuses; add a `!` line to the repo's `.gitignore` or use `--force-add`. The file's line endings are kept. A block with a missing, repeated or reversed marker is an error and nothing is written. `apply` also refuses to write through a symlink that leaves the clone. Text outside them is the repo's own and wins. If `AGENTS.md` and `CLAUDE.md` are separate files and `CLAUDE.md` does not import `AGENTS.md`, apply warns and leaves it.
 
 ## Review record
 
@@ -72,7 +76,7 @@ This is a record, not proof. Anyone with write access can post the same status. 
 ## Owner steps (nothing here was run)
 
 1. Make this repo public: `gh repo edit <owner>/platform-config --visibility public --accept-visibility-change-consequences`. Check first that no tracked file names a private repo (`npm test` has a test for it when `private/rollout.json` exists).
-2. Tag it so callers can pin it: `git tag v1.0.0 && git push origin v1.0.0`. The tag must exist before a caller PR can pass.
+2. Tag each release so callers can pin it: `git tag v1.0.1 && git push origin v1.0.1` (v1.0.0 is already out). The tag must exist before a caller PR can pass. Rulesets on `v*` tags (`templates/rulesets/tags.json`) stop a tag from being moved afterwards.
 3. Set `approver` in `private/rollout.json` to the second account. Until then `apply` uses the repo owner as code owner and warns (`--approver @name` overrides for one run).
 4. Per repo: `node scripts/apply.mjs <repo>` to read the diff, then `--pr`. The PR touches `.github/`, so a human merges it.
 5. After the first PR run, check the real check names: `gh api repos/<owner>/<repo>/commits/<sha>/check-runs --jq '.check_runs[].name'`. They must equal `checks / checks` and `hygiene / hygiene`.
