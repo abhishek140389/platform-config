@@ -1,0 +1,131 @@
+# Reusable hygiene check for pull requests.
+# 1. Warns when the change is larger than size_limit lines (lockfiles not counted).
+# 2. For protected paths, checks that a code owner other than the author approved the
+#    current head commit. Off by default (enforce_protected: false); when off, the job
+#    summary says plainly that nothing was enforced.
+# Diffs use three dots and --no-renames. A bad or empty protected_paths regex fails the job.
+# Owners are read from the CODEOWNERS file of the base commit, so a pull request cannot
+# add itself as an owner. Only user owners are read; team owners are not resolved.
+# The caller must grant `pull-requests: read`. No secrets, no pull_request_target.
+name: hygiene
+
+on:
+  workflow_call:
+    inputs:
+      size_limit:
+        description: "Changed lines above which a warning is shown"
+        type: number
+        default: 1000
+      protected_paths:
+        description: "Extended regex matched against changed file paths"
+        type: string
+        default: '^\.github/|^infra/|^terraform/|(^|/)(CODEOWNERS|SECURITY\.md|AGENTS\.md|CLAUDE\.md)$|(^|/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|pyproject\.toml|requirements[^/]*\.txt)$|(^|/)(auth|secrets?)(/|\.)|(^|/)deploy'
+      enforce_protected:
+        description: "Fail when a protected path changed without approval of a code owner other than the author"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: platform-hygiene-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hygiene:
+    name: hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check size and protected paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          REPO: ${{ github.repository }}
+          SIZE_LIMIT: ${{ inputs.size_limit }}
+          PROTECTED_RE: ${{ inputs.protected_paths }}
+          ENFORCE: ${{ inputs.enforce_protected }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          say() { echo "$1" >> "$out"; }
+          say "### hygiene"
+          if [ "$EVENT" != "pull_request" ]; then
+            say "- not a pull request: nothing checked"
+            exit 0
+          fi
+
+          # Three dots: what the pull request changes since it branched, not what the base moved on to.
+          # --no-renames: a moved file lists both paths, so moving a protected file out is still seen.
+          changed=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
+          lines=$(git diff --no-renames --numstat "$BASE_SHA...$HEAD_SHA" -- . ':(exclude)*package-lock.json' ':(exclude)*pnpm-lock.yaml' ':(exclude)*uv.lock' ':(exclude)*yarn.lock' \
+            | awk '$1 ~ /^[0-9]+$/ { s += $1 + $2 } END { print s + 0 }')
+          if [ "$lines" -gt "$SIZE_LIMIT" ]; then
+            say "- size: WARNING $lines changed lines, limit $SIZE_LIMIT (lockfiles not counted). Consider splitting."
+            echo "::warning title=size::$lines changed lines is over the limit of $SIZE_LIMIT"
+          else
+            say "- size: $lines changed lines, limit $SIZE_LIMIT"
+          fi
+
+          # grep exit 0: a protected path changed. 1: none. 2: bad regex, which fails closed.
+          rc=0
+          protected=$(grep -E -e "$PROTECTED_RE" <<< "$changed") || rc=$?
+          if [ -z "$PROTECTED_RE" ] || [ "$rc" -gt 1 ]; then
+            say "- protected paths: FAILED: protected_paths is empty or not a valid regex, so nothing could be checked."
+            echo "::error title=protected paths::protected_paths is empty or not a valid regex"
+            exit 1
+          fi
+          if [ -z "$protected" ]; then
+            say "- protected paths: none touched"
+            exit 0
+          fi
+          count=$(wc -l <<< "$protected" | tr -d ' ')
+
+          if [ "$ENFORCE" != "true" ]; then
+            say "- protected paths: $count file(s) touched. NOT ENFORCED: enforce_protected is false, so no code owner approval was checked."
+            echo "::warning title=protected paths::$count protected file(s) touched; code owner approval is not enforced (enforce_protected is false)"
+            exit 0
+          fi
+
+          owners_file=""
+          for f in .github/CODEOWNERS CODEOWNERS docs/CODEOWNERS; do
+            if git cat-file -e "$BASE_SHA:$f" 2>/dev/null; then owners_file="$f"; break; fi
+          done
+          if [ -z "$owners_file" ]; then
+            say "- protected paths: $count file(s) touched. FAILED: enforce_protected is on but the base commit has no CODEOWNERS file."
+            exit 1
+          fi
+          owners=$(git show "$BASE_SHA:$owners_file" | grep -vE '^[[:space:]]*#' \
+            | grep -oE '@[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)?' | grep -v '/' | tr -d '@' | tr 'A-Z' 'a-z' | sort -u || true)
+          if [ -z "$owners" ]; then
+            say "- protected paths: $count file(s) touched. FAILED: no user owner found in $owners_file (team owners are not resolved)."
+            exit 1
+          fi
+
+          approvers=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews" | jq -s 'add // []' \
+            | jq -r --arg author "$(tr 'A-Z' 'a-z' <<< "$PR_AUTHOR")" --arg head "$HEAD_SHA" '
+                [.[] | select(.state == "APPROVED" or .state == "CHANGES_REQUESTED" or .state == "DISMISSED")]
+                | group_by(.user.login | ascii_downcase)
+                | map(max_by(.submitted_at))
+                | map(select(.state == "APPROVED" and .commit_id == $head and (.user.login | ascii_downcase) != $author))
+                | .[].user.login | ascii_downcase')
+          for a in $approvers; do
+            if grep -qxF "$a" <<< "$owners"; then
+              say "- protected paths: $count file(s) touched. ENFORCED: approved on the head commit by code owner $a."
+              exit 0
+            fi
+          done
+          say "- protected paths: $count file(s) touched. FAILED: no approval of the head commit by a code owner other than the author."
+          echo "::error title=protected paths::needs approval by a code owner other than the author on the latest commit"
+          exit 1

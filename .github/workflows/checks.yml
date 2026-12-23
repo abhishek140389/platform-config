@@ -1,0 +1,219 @@
+# Reusable checks: secret scan, then install, lint, typecheck and test.
+# Call it from a repo with `uses: <owner>/platform-config/.github/workflows/checks.yml@<tag>`.
+# One job, so the required check "checks / checks" reports on every pull request.
+# Docs-only pull requests (default: only docs/, README.md, LICENSE, CHANGELOG.md) skip the heavy steps and the
+# job still succeeds. A caller can change the pattern or turn the skip off with docs-only-pattern: "".
+# The secret scan always runs, with a fixed config: a repo's own .gitleaks.toml, .gitleaksignore and
+# gitleaks:allow comments are ignored. A known false positive is accepted only through the gitleaks-ignore
+# input in the caller file (a protected path, so it is reviewed).
+# A command that is not configured is never a silent pass: it is listed as NOT CONFIGURED
+# in the job summary and as a warning annotation.
+name: checks
+
+on:
+  workflow_call:
+    inputs:
+      package-manager:
+        description: "npm, pnpm, uv or none"
+        type: string
+        default: none
+      node-version:
+        type: string
+        default: "24"
+      python-version:
+        type: string
+        default: "3.12"
+      working-directory:
+        type: string
+        default: "."
+      install-command:
+        description: "Empty means not configured"
+        type: string
+        default: ""
+      lint-command:
+        type: string
+        default: ""
+      typecheck-command:
+        type: string
+        default: ""
+      test-command:
+        type: string
+        default: ""
+      docs-only-pattern:
+        description: "Extended regex. A pull request whose changed paths all match skips install, lint, typecheck and test. Empty turns the skip off."
+        type: string
+        default: '^docs/|^README\.md$|^LICENSE(\.md)?$|^CHANGELOG\.md$'
+      gitleaks-ignore:
+        description: "Accepted false positives, one gitleaks fingerprint per line (commit:path:rule:line)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-checks-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+    steps:
+      # Runs before checkout, so it must not depend on working-directory existing yet.
+      - name: Validate inputs
+        working-directory: ${{ github.workspace }}
+        env:
+          PM: ${{ inputs.package-manager }}
+          WD: ${{ inputs.working-directory }}
+        run: |
+          if ! [[ "$WD" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$WD" == /* ]] || [[ "$WD" == *..* ]]; then
+            echo "::error::working-directory must be a relative path inside the repo, got '$WD'"; exit 1
+          fi
+          case "$PM" in
+            npm|pnpm|uv|none) ;;
+            *) echo "::error::package-manager must be npm, pnpm, uv or none, got '$PM'"; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Find changed files
+        id: files
+        working-directory: ${{ github.workspace }}
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PATTERN: ${{ inputs.docs-only-pattern }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ] || [ -z "$PATTERN" ]; then
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            echo "Running every step (not a pull request, or the docs-only skip is off)."
+            exit 0
+          fi
+          # --no-renames: a file moved into docs/ lists its old path too, so code moved to docs/ still counts as code.
+          changed=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
+          if [ -z "$changed" ]; then
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # grep exit 0: some path does not match (code). 1: every path matches (docs only). 2: bad regex, fail closed.
+          rc=0
+          grep -qvE -e "$PATTERN" <<< "$changed" || rc=$?
+          if [ "$rc" = "1" ]; then
+            echo "code_changed=false" >> "$GITHUB_OUTPUT"
+            echo "Docs-only pull request: install, lint, typecheck and test are skipped."
+          else
+            echo "code_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Runs on every pull request, docs-only or not: a token can sit in a doc.
+      - name: Secret scan (gitleaks, pinned version and checksum)
+        working-directory: ${{ github.workspace }}
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TMP: ${{ runner.temp }}
+          IGNORE: ${{ inputs.gitleaks-ignore }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$TMP/gitleaks.tgz" "$url"
+          echo "${GITLEAKS_SHA256}  $TMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$TMP/gitleaks.tgz" -C "$TMP" gitleaks
+          # gitleaks reads .gitleaksignore from the scanned folder whatever --gitleaks-ignore-path says,
+          # so a pull request could allow its own secret. Remove it from the checkout first.
+          rm -rf -- "$GITHUB_WORKSPACE/.gitleaksignore"
+          # Fixed config: the default rules only. Nothing from the scanned repo can switch rules off.
+          printf '[extend]\nuseDefault = true\n' > "$TMP/gitleaks.toml"
+          : > "$TMP/gitleaks.ignore"
+          while IFS= read -r line; do
+            [ -z "$line" ] && continue
+            if ! [[ "$line" =~ ^[0-9a-f]{7,40}:[^[:space:]]+:[A-Za-z0-9_.-]+:[0-9]+$ ]]; then
+              echo "::error::gitleaks-ignore line is not a fingerprint (commit:path:rule:line)"; exit 1
+            fi
+            echo "$line" >> "$TMP/gitleaks.ignore"
+          done <<< "$IGNORE"
+          args=(git --no-banner --redact --exit-code 1 --config "$TMP/gitleaks.toml" --ignore-gitleaks-allow --gitleaks-ignore-path "$TMP/gitleaks.ignore")
+          if [ "$EVENT" = "pull_request" ]; then
+            args+=(--log-opts "$BASE_SHA..$HEAD_SHA")
+          fi
+          # --redact: a found secret is never printed.
+          "$TMP/gitleaks" "${args[@]}" .
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.files.outputs.code_changed == 'true' && inputs.package-manager == 'pnpm'
+        with:
+          package_json_file: ${{ inputs.working-directory }}/package.json
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.files.outputs.code_changed == 'true' && (inputs.package-manager == 'npm' || inputs.package-manager == 'pnpm')
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.files.outputs.code_changed == 'true' && inputs.package-manager == 'uv'
+        with:
+          python-version: ${{ inputs.python-version }}
+          enable-cache: false
+
+      - name: Install
+        if: steps.files.outputs.code_changed == 'true' && inputs.install-command != ''
+        env:
+          CMD: ${{ inputs.install-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Lint
+        if: steps.files.outputs.code_changed == 'true' && inputs.lint-command != ''
+        env:
+          CMD: ${{ inputs.lint-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Typecheck
+        if: steps.files.outputs.code_changed == 'true' && inputs.typecheck-command != ''
+        env:
+          CMD: ${{ inputs.typecheck-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Test
+        if: steps.files.outputs.code_changed == 'true' && inputs.test-command != ''
+        env:
+          CMD: ${{ inputs.test-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Report what ran
+        if: always()
+        env:
+          CODE_CHANGED: ${{ steps.files.outputs.code_changed }}
+          INSTALL: ${{ inputs.install-command }}
+          LINT: ${{ inputs.lint-command }}
+          TYPECHECK: ${{ inputs.typecheck-command }}
+          TEST: ${{ inputs.test-command }}
+        run: |
+          echo "### checks" >> "$GITHUB_STEP_SUMMARY"
+          echo "- secret scan: ran" >> "$GITHUB_STEP_SUMMARY"
+          for pair in "install:$INSTALL" "lint:$LINT" "typecheck:$TYPECHECK" "test:$TEST"; do
+            name="${pair%%:*}"
+            cmd="${pair#*:}"
+            if [ "$CODE_CHANGED" != "true" ]; then
+              echo "- $name: skipped (docs-only pull request)" >> "$GITHUB_STEP_SUMMARY"
+            elif [ -z "$cmd" ]; then
+              echo "- $name: NOT CONFIGURED, nothing was checked" >> "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=$name::not configured for this repo, nothing was checked"
+            else
+              echo "- $name: configured (see step result above)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
