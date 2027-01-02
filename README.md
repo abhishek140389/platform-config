@@ -6,6 +6,17 @@ Shared GitHub checks, templates and measurements for my repos.
 
 Rules (`AGENTS.md`), reusable workflows, templates, `scripts/apply.mjs` and `scripts/post-review.mjs`. See `docs/shared-layer.md` for how a repo adopts it, the owner steps and what is not verified. [`docs/runbook.md`](docs/runbook.md) gives the adoption steps, updates, rollback, owners and common failures. [`docs/champion-guide.md`](docs/champion-guide.md) is a proposal for a team champion's weekly work; it has not been tried with a team. `post-review` (optional) records a local review as a commit status: anyone with write access can post it, so it is a record, not proof. The real repo list lives in `private/rollout.json` (ignored by git); `config/rollout.example.json` shows the shape.
 
+## Housekeeping check
+
+`scripts/housekeeping-check.sh` audits a local workspace root in read-only mode by default. It reports dirty/unpushed/stash counts, extra and prunable worktrees, duplicate remotes, stray files at non-repo roots (allowlisting `.DS_Store`, `.agents`, `documents`, `*.code-workspace`, plus any `--allow <pattern>`), dormant repos (report-only), and `.agents` log age.
+
+```
+bash scripts/housekeeping-check.sh --root /path/to/codebase
+bash scripts/housekeeping-check.sh --root /path/to/codebase --clean
+```
+
+`--clean` performs only `git worktree prune` on discovered repos and deletes log files under `<agents-dir>/*/*/logs/*` older than 7 days (change with `--log-days`). It never deletes repos, branches, stashes, or `brief.md` files.
+
 ## Baseline script
 
 `scripts/baseline.mjs` measures how each repo in `config/repos.json` works today, so later changes can be compared against it. It only reads from GitHub.

@@ -18,6 +18,12 @@ Tool-neutral. The repo's own rules win. Each rule names its reason or its gate.
 - Never use `--no-verify`, force push or `reset --hard`.
 - Delete no branch, repo or history except from a list the owner approved by name.
 
+## Workspace
+
+- Keep one checkout per remote. Put temporary worktrees outside the repo (for example `~/.worktrees/<repo>/<slug>`) unless the repo's own runner manages a dedicated worktree directory, and remove them after the PR merges.
+- Keep task briefs, diagrams and scratch scripts outside the repo working tree unless explicitly tracked in `docs/`.
+- Dormant repos are report-only; never auto-delete a repo or auto-commit WIP. Check workspace state with `scripts/housekeeping-check.sh`.
+
 ## Review
 
 - Before a PR is opened or updated, a fresh-context reviewer with read-only tools reviews the diff. The author is biased toward its own code. Prefer another model family than the coder.
